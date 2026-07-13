@@ -1,5 +1,6 @@
 package com.minimarket.controller;
 
+import com.minimarket.entity.Categoria;
 import com.minimarket.entity.Producto;
 import com.minimarket.service.ProductoService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -10,84 +11,118 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.hateoas.CollectionModel;
+import org.springframework.hateoas.EntityModel;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.stream.Collectors;
+
+import static org.springframework.hateoas.server.mvc.WebMvcLinkBuilder.linkTo;
+import static org.springframework.hateoas.server.mvc.WebMvcLinkBuilder.methodOn;
 
 @RestController
 @RequestMapping("/api/productos")
-@Tag(name = "Gestión de Productos", description = "Endpoints REST para la administración del catálogo de productos y control de stock.")
+@Tag(name = "Gestión de Productos", description = "Endpoints REST con HATEOAS para la administración del catálogo y categorías de productos.")
 public class ProductoController {
 
     @Autowired
     private ProductoService productoService;
 
     @GetMapping
-    @Operation(summary = "Listar todos los productos", description = "Obtiene el listado completo de los productos registrados en la base de datos.")
-    @ApiResponse(responseCode = "200", description = "Lista de productos obtenida exitosamente.")
-    public List<Producto> listarProductos() {
-        return productoService.findAll();
+    @Operation(summary = "Listar todos los productos con HATEOAS", description = "Obtiene el catálogo completo envolviendo cada ítem con hipervínculos HAL.")
+    @ApiResponse(responseCode = "200", description = "Catálogo obtenido exitosamente.")
+    public CollectionModel<EntityModel<Producto>> listarProductos() {
+        List<EntityModel<Producto>> productos = productoService.findAll().stream()
+                .map(producto -> EntityModel.of(producto,
+                        linkTo(methodOn(ProductoController.class).obtenerProductoPorId(producto.getId())).withSelfRel(),
+                        linkTo(methodOn(ProductoController.class).obtenerCategoriaDeProducto(producto.getId())).withRel("categoria"),
+                        linkTo(methodOn(ProductoController.class).listarProductos()).withRel("lista-productos")))
+                .collect(Collectors.toList());
+
+        return CollectionModel.of(productos, linkTo(methodOn(ProductoController.class).listarProductos()).withSelfRel());
     }
 
     @GetMapping("/{id}")
-    @Operation(summary = "Obtener producto por ID", description = "Retorna la información detallada de un producto específico según su identificador único.")
+    @Operation(summary = "Obtener producto por ID con HATEOAS", description = "Retorna la información del producto junto con enlaces dinámicos a su categoría y al catálogo.")
     @ApiResponses(value = {
-            @ApiResponse(responseCode = "200", description = "Producto encontrado y retornado con éxito.",
-                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = Producto.class))),
-            @ApiResponse(responseCode = "404", description = "Producto no encontrado en el sistema.", content = @Content)
+            @ApiResponse(responseCode = "200", description = "Producto encontrado.", content = @Content(mediaType = "application/json", schema = @Schema(implementation = Producto.class))),
+            @ApiResponse(responseCode = "404", description = "Producto no encontrado.", content = @Content)
     })
-    public ResponseEntity<Producto> obtenerProductoPorId(
-            @Parameter(description = "ID único del producto a consultar", example = "1", required = true)
+    public ResponseEntity<EntityModel<Producto>> obtenerProductoPorId(
+            @Parameter(description = "ID del producto", example = "1", required = true)
             @PathVariable Long id) {
         Producto producto = productoService.findById(id);
-        return (producto != null) ? ResponseEntity.ok(producto) : ResponseEntity.notFound().build();
+        if (producto != null) {
+            EntityModel<Producto> recurso = EntityModel.of(producto,
+                    linkTo(methodOn(ProductoController.class).obtenerProductoPorId(id)).withSelfRel(),
+                    linkTo(methodOn(ProductoController.class).obtenerCategoriaDeProducto(id)).withRel("categoria"),
+                    linkTo(methodOn(ProductoController.class).listarProductos()).withRel("lista-productos"));
+            return ResponseEntity.ok(recurso);
+        }
+        return ResponseEntity.notFound().build();
     }
 
     @PostMapping
-    @Operation(summary = "Crear un nuevo producto", description = "Registra un nuevo producto en el catálogo asignándole un stock inicial y categoría.")
-    @ApiResponses(value = {
-            @ApiResponse(responseCode = "200", description = "Producto creado y almacenado exitosamente.",
-                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = Producto.class))),
-            @ApiResponse(responseCode = "400", description = "Datos de entrada inválidos o mal formateados.", content = @Content)
-    })
-    public Producto guardarProducto(
-            @Parameter(description = "Objeto JSON con los datos del producto a crear", required = true)
-            @RequestBody Producto producto) {
-        return productoService.save(producto);
+    @Operation(summary = "Crear un nuevo producto", description = "Registra un producto y retorna su representación hipermedia.")
+    public ResponseEntity<EntityModel<Producto>> guardarProducto(@RequestBody Producto producto) {
+        Producto guardado = productoService.save(producto);
+        EntityModel<Producto> recurso = EntityModel.of(guardado,
+                linkTo(methodOn(ProductoController.class).obtenerProductoPorId(guardado.getId())).withSelfRel(),
+                linkTo(methodOn(ProductoController.class).listarProductos()).withRel("lista-productos"));
+        return ResponseEntity.created(linkTo(methodOn(ProductoController.class).obtenerProductoPorId(guardado.getId())).toUri()).body(recurso);
     }
 
     @PutMapping("/{id}")
-    @Operation(summary = "Actualizar producto existente", description = "Modifica los atributos (precio, stock, nombre) de un producto existente por su ID.")
-    @ApiResponses(value = {
-            @ApiResponse(responseCode = "200", description = "Producto actualizado correctamente."),
-            @ApiResponse(responseCode = "404", description = "El producto que se desea modificar no existe.", content = @Content)
-    })
-    public ResponseEntity<Producto> actualizarProducto(
-            @Parameter(description = "ID del producto a modificar", example = "1", required = true)
-            @PathVariable Long id,
-            @RequestBody Producto producto) {
-        Producto productoExistente = productoService.findById(id);
-        if (productoExistente != null) {
+    @Operation(summary = "Actualizar producto existente")
+    public ResponseEntity<EntityModel<Producto>> actualizarProducto(@PathVariable Long id, @RequestBody Producto producto) {
+        Producto existente = productoService.findById(id);
+        if (existente != null) {
             producto.setId(id);
-            return ResponseEntity.ok(productoService.save(producto));
+            Producto modificado = productoService.save(producto);
+            return ResponseEntity.ok(EntityModel.of(modificado,
+                    linkTo(methodOn(ProductoController.class).obtenerProductoPorId(id)).withSelfRel(),
+                    linkTo(methodOn(ProductoController.class).listarProductos()).withRel("lista-productos")));
         }
         return ResponseEntity.notFound().build();
     }
 
     @DeleteMapping("/{id}")
-    @Operation(summary = "Eliminar producto", description = "Elimina de forma permanente un producto del sistema mediante su ID.")
-    @ApiResponses(value = {
-            @ApiResponse(responseCode = "204", description = "Producto eliminado exitosamente (Sin contenido)."),
-            @ApiResponse(responseCode = "404", description = "El producto no se encontró en la base de datos.", content = @Content)
-    })
-    public ResponseEntity<Void> eliminarProducto(
-            @Parameter(description = "ID del producto a eliminar", example = "1", required = true)
-            @PathVariable Long id) {
+    @Operation(summary = "Eliminar producto")
+    public ResponseEntity<Void> eliminarProducto(@PathVariable Long id) {
         Producto producto = productoService.findById(id);
         if (producto != null) {
             productoService.deleteById(id);
             return ResponseEntity.noContent().build();
+        }
+        return ResponseEntity.notFound().build();
+    }
+
+    @GetMapping("/{id}/categoria")
+    @Operation(summary = "Obtener categoría del producto (Subrecurso)", description = "Permite navegar directamente hacia la categoría asociada a un producto.")
+    public ResponseEntity<EntityModel<Categoria>> obtenerCategoriaDeProducto(@PathVariable Long id) {
+        Producto producto = productoService.findById(id);
+        if (producto != null && producto.getCategoria() != null) {
+            Categoria cat = producto.getCategoria();
+            EntityModel<Categoria> recursoCat = EntityModel.of(cat,
+                    linkTo(methodOn(CategoriaController.class).obtenerCategoriaPorId(cat.getId())).withSelfRel(),
+                    linkTo(methodOn(ProductoController.class).obtenerProductoPorId(id)).withRel("producto-origen"));
+            return ResponseEntity.ok(recursoCat);
+        }
+        return ResponseEntity.notFound().build();
+    }
+
+    @PostMapping("/{id}/categoria")
+    @Operation(summary = "Asignar categoría a un producto (Subrecurso)", description = "Asigna una nueva categoría a un producto existente.")
+    public ResponseEntity<EntityModel<Producto>> asignarCategoriaAProducto(@PathVariable Long id, @RequestBody Categoria categoria) {
+        Producto producto = productoService.findById(id);
+        if (producto != null) {
+            producto.setCategoria(categoria);
+            Producto modificado = productoService.save(producto);
+            return ResponseEntity.ok(EntityModel.of(modificado,
+                    linkTo(methodOn(ProductoController.class).obtenerProductoPorId(id)).withSelfRel(),
+                    linkTo(methodOn(ProductoController.class).obtenerCategoriaDeProducto(id)).withRel("categoria")));
         }
         return ResponseEntity.notFound().build();
     }
